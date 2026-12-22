@@ -8,7 +8,7 @@ version = "0.1.1"
 description = "See, search and steer every Claude Code session from one command — no more hunting through terminal tabs."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = { text = "LicenseRef-MITNC-1.0" }
 dependencies = []
 
 [project.optional-dependencies]
