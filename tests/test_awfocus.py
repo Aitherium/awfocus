@@ -16,12 +16,11 @@ import base64
 import json
 from pathlib import Path
 
-import pytest
-
 import awfocus.focus as focus_mod
 import awfocus.search as search_mod
 import awfocus.sessions as sessions_mod
 import awfocus.steer as steer_mod
+import pytest
 from awfocus.sessions import Session
 
 LIVE_JSON = {
@@ -112,3 +111,55 @@ def test_focus_payload_carries_session_id_and_scrubs_colour_vars(awfocus_dirs):
     payload = base64.b64decode(encoded).decode("utf-16-le")
     assert "claude --resume abc12345-def0-0000-0000-000000000002" in payload
     assert "NO_COLOR" in payload
+    assert "$PSStyle.OutputRendering='Ansi'" in payload
+    assert "`$PSStyle" not in payload
+
+
+def test_bare_cli_with_no_live_sessions_does_not_crash(tmp_path, monkeypatch, capsys):
+    from awfocus.cli import main
+
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "live.json").write_text('{"sessions": []}', encoding="utf-8")
+    monkeypatch.setenv("AWFOCUS_SESSIONS_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("AWFOCUS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("AITHER_ANTIGRAVITY_SESSIONS_DIR", str(tmp_path / "ag"))
+    assert main([]) == 0
+    assert "no sessions live" in capsys.readouterr().out
+
+
+def test_steer_rejects_dot_traversal_and_never_clobbers_same_ms_writes(awfocus_dirs):
+    assert not steer_mod.ask(".", "x")[0]
+    assert not steer_mod.ask("..", "x")[0]
+    assert not steer_mod.send_peer("..", "x", "peer")[0]
+
+    ok1, p1 = steer_mod.ask("abc12345", "first")
+    ok2, p2 = steer_mod.ask("abc12345", "second")
+    assert ok1 and ok2 and p1 != p2
+    assert Path(p1).is_file() and Path(p2).is_file()
+
+    okp, pp = steer_mod.send_peer("abc12345", "note", "evil--breakout")
+    assert okp
+    first_line = Path(pp).read_text(encoding="utf-8").splitlines()[0]
+    assert first_line.count("-->") == 1
+
+
+def test_focus_rejects_malformed_session_id():
+    bad = Session(id="abc; Start-Process calc", title="bad", cwd=".", live=False)
+    with pytest.raises(ValueError, match="malformed"):
+        focus_mod.open_command(bad)
+    assert focus_mod.open_session(bad, dry_run=True).startswith("failed:")
+
+
+def test_search_folds_subagent_transcripts_into_owning_session(awfocus_dirs):
+    owner_id = "deadbeef-0000-0000-0000-000000000001"
+    sub = awfocus_dirs / "projects" / "C--Test" / owner_id / "subagents"
+    sub.mkdir(parents=True)
+    (sub / "agent-xyz.jsonl").write_text(
+        json.dumps({"type": "user", "message": {"content": "unique-subagent-token"}}) + "\n",
+        encoding="utf-8",
+    )
+    hits = search_mod.search("unique-subagent-token", project="C--Test")
+    assert len(hits) == 1
+    assert hits[0].session_id == owner_id
+    assert hits[0].project == "C--Test"
+

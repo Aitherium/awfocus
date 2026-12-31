@@ -283,8 +283,9 @@ def search(query: str, project: "str | None" = None,
     except OSError:
         return hits
 
+    by_owner: "dict[str, Hit]" = {}
     for path in files:
-        project_name = path.parent.name if path.parent != root else ""
+        project_name, owner = _owner_of(path, root)
         if project and project not in project_name:
             continue
         try:
@@ -298,17 +299,24 @@ def search(query: str, project: "str | None" = None,
         count, first_snippet, last_ts = _scan_file(path, needle)
         if count == 0:
             continue
-        hits.append(Hit(
-            session_id=path.stem,
-            title=_title_for(path),
-            path=path,
-            project=project_name,
-            matches=count,
-            last_activity=last_ts,
-            snippet=first_snippet,
-            live=path.stem in live_ids,
-        ))
+        main = path if path.stem == owner else root / project_name / (owner + ".jsonl")
+        hit = by_owner.get(owner)
+        if hit is None:
+            hit = by_owner[owner] = Hit(
+                session_id=owner,
+                title=_title_for(main) if main.is_file() else _title_for(path),
+                path=main if main.is_file() else path,
+                project=project_name,
+                matches=0,
+                live=owner in live_ids,
+            )
+        hit.matches += count
+        if last_ts > hit.last_activity:
+            hit.last_activity = last_ts
+        if first_snippet and (not hit.snippet or path.stem == owner):
+            hit.snippet = first_snippet
 
+    hits = list(by_owner.values())
     hits.sort(key=lambda h: (h.matches, h.last_activity), reverse=True)
     if skipped_big:
         hits.append(Hit(
