@@ -28,3 +28,16 @@ Issues = "https://github.com/Aitherium/awfocus/issues"
 
 [tool.setuptools]
 packages = ["awfocus"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = []
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W"]
+ignore = ["E501", "E402", "E741"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

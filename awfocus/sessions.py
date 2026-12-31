@@ -176,13 +176,14 @@ def list_sessions(live_only: bool = True) -> "list[Session]":
 
 
 def find_session(needle: str, include_dead: bool = True) -> "list[Session]":
-    """Resolve an id, an 8-char prefix, or a title substring."""
+    """Resolve an id, an id prefix (4+ chars), or a title/name/cwd substring."""
     needle_l = needle.lower()
     matches = []
     for s in list_sessions(live_only=False):
-        if needle == s.id or needle == s.id[:8]:
+        if needle == s.id or (len(needle) >= 4 and s.id.startswith(needle)):
             matches.append(s)
         elif needle_l and (needle_l in s.title.lower()
+                           or needle_l in s.name.lower()
                            or needle_l in s.cwd.lower()):
             matches.append(s)
     if include_dead:

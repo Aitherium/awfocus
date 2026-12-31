@@ -49,12 +49,34 @@ def _print_sessions(sessions) -> None:
 
 
 def cmd_list(args) -> int:
-    sessions = list_sessions(live_only=not getattr(args, "all", False))
+    show_all = bool(getattr(args, "all", False))
+    sessions = list_sessions(live_only=not show_all)
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "count": len(sessions),
+            "sessions": [
+                {
+                    "id": s.id,
+                    "short_id": s.id[:8],
+                    "title": s.title,
+                    "name": s.name,
+                    "cwd": s.cwd,
+                    "branch": s.branch,
+                    "live": s.live,
+                    "status": s.status or "unknown",
+                    "age": s.age,
+                    "last_prompt": s.last_prompt,
+                    "file": s.file,
+                }
+                for s in sessions
+            ],
+        }, indent=2))
+        return 0
     if not sessions:
         print("no sessions %s — start one, or run `awfocus <query>` to search history"
-              % ("live" if not args.all else "found"))
+              % ("live" if not show_all else "found"))
         return 0
-    scope = "live" if not getattr(args, "all", False) else "in the registry"
+    scope = "live" if not show_all else "in the registry"
     print("%d session(s) %s:\n" % (len(sessions), scope))
     _print_sessions(sessions)
     return 0
@@ -63,6 +85,24 @@ def cmd_list(args) -> int:
 def cmd_search(args) -> int:
     live_ids = {s.id for s in list_sessions(live_only=True)}
     hits = search(args.query, project=args.project, live_ids=live_ids)
+    if getattr(args, "json", False):
+        rows = [
+            {
+                "session_id": h.session_id,
+                "title": h.title,
+                "project": h.project,
+                "matches": h.matches,
+                "live": h.live,
+                "age": h.age,
+                "last_activity": h.last_activity,
+                "snippet": h.snippet,
+                "path": str(h.path),
+            }
+            for h in hits[: args.limit]
+            if h.session_id
+        ]
+        print(json.dumps({"query": args.query, "total": len(hits), "hits": rows}, indent=2))
+        return 0 if rows else 1
     if not hits:
         print("nothing found for %r" % args.query)
         return 1
@@ -167,6 +207,12 @@ def self_test() -> int:
     import tempfile
     from pathlib import Path
 
+    import awfocus.focus as focus_mod
+    import awfocus.search as search_mod
+    import awfocus.sessions as sessions_mod
+    import awfocus.steer as steer_mod
+    from awfocus.sessions import Session
+
     ok = True
 
     def check(label, cond):
@@ -174,84 +220,104 @@ def self_test() -> int:
         print("  %s %s" % ("ok  " if cond else "FAIL", label))
         ok = ok and cond
 
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        # ── registry parse ────────────────────────────────────────────────
-        (root / "sessions").mkdir()
-        live_json = {
-            "taken_at": "x",
-            "sessions": [
-                {"id": "abc12345-def0-0000-0000-000000000001", "title": "one",
-                 "cwd": "C:\\x", "branch": "dev", "lastPrompt": "hello",
-                 "when": "2026-08-29T00:00:00+00:00", "live": True},
-                {"id": "abc12345-def0-0000-0000-000000000002", "title": "two",
-                 "cwd": "C:\\y", "branch": "main", "lastPrompt": "",
-                 "when": "2026-08-28T00:00:00+00:00", "live": False},
-            ],
-        }
-        (root / "sessions" / "live.json").write_bytes(
-            json.dumps(live_json).encode("utf-8"))
-        import awfocus.sessions as sessions_mod
-        old_dir = sessions_mod.DEFAULT_SESSIONS_DIR
-        old_state = sessions_mod.DEFAULT_STATE_DIR
-        sessions_mod.DEFAULT_SESSIONS_DIR = root / "sessions"
-        sessions_mod.DEFAULT_STATE_DIR = root / "state"
-        live = sessions_mod.list_sessions(live_only=True)
-        all_s = sessions_mod.list_sessions(live_only=False)
-        check("registry parses and live-only filters", len(live) == 1 and len(all_s) == 2)
-        check("find by id prefix", sessions_mod.find_session("abc12345")[0].id == all_s[0].id)
-        check("find by title substring", sessions_mod.find_session("two")[0].id == all_s[1].id)
+    env_keys = (
+        "AWFOCUS_SESSIONS_DIR",
+        "AWFOCUS_STATE_DIR",
+        "AWFOCUS_PROJECTS_DIR",
+        "AITHER_STEER_DIR",
+        "AITHER_ANTIGRAVITY_SESSIONS_DIR",
+    )
+    saved_env = {k: os.environ.get(k) for k in env_keys}
+    old_dir = sessions_mod.DEFAULT_SESSIONS_DIR
+    old_state = sessions_mod.DEFAULT_STATE_DIR
+    old_proj = search_mod.DEFAULT_PROJECTS_DIR
+    old_steer = steer_mod.DEFAULT_STEER_ROOT
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for k in env_keys:
+                os.environ.pop(k, None)
+            os.environ["AITHER_ANTIGRAVITY_SESSIONS_DIR"] = str(root / "ag_sessions")
+            # ── registry parse ────────────────────────────────────────────
+            (root / "sessions").mkdir()
+            live_json = {
+                "taken_at": "x",
+                "sessions": [
+                    {"id": "abc12345-def0-0000-0000-000000000001", "title": "one",
+                     "cwd": "C:\\x", "branch": "dev", "lastPrompt": "hello",
+                     "when": "2026-08-29T00:00:00+00:00", "live": True},
+                    {"id": "abc12345-def0-0000-0000-000000000002", "title": "two",
+                     "cwd": "C:\\y", "branch": "main", "lastPrompt": "",
+                     "when": "2026-08-28T00:00:00+00:00", "live": False},
+                ],
+            }
+            (root / "sessions" / "live.json").write_bytes(
+                json.dumps(live_json).encode("utf-8"))
+            sessions_mod.DEFAULT_SESSIONS_DIR = root / "sessions"
+            sessions_mod.DEFAULT_STATE_DIR = root / "state"
+            live = sessions_mod.list_sessions(live_only=True)
+            all_s = sessions_mod.list_sessions(live_only=False)
+            check("registry parses and live-only filters", len(live) == 1 and len(all_s) == 2)
+            check("find by id prefix", sessions_mod.find_session("abc12345")[0].id == all_s[0].id)
+            check("find by title substring", sessions_mod.find_session("two")[0].id == all_s[1].id)
+
+            # ── transcript search ─────────────────────────────────────────
+            proj = root / "projects" / "C--Test"
+            proj.mkdir(parents=True)
+            (proj / "deadbeef-0000-0000-0000-000000000001.jsonl").write_text(
+                json.dumps({"type": "user", "message": {"content": "fix the flux emitter"}})
+                + "\n"
+                + json.dumps({"type": "assistant", "message": {"content": "done"}})
+                + "\n",
+                encoding="utf-8",
+            )
+            (proj / "cafebabe-0000-0000-0000-000000000002.jsonl").write_text(
+                json.dumps({"type": "user", "message": {"content": "nothing here"}}) + "\n",
+                encoding="utf-8")
+            search_mod.DEFAULT_PROJECTS_DIR = root / "projects"
+            hits = search_mod.search("flux")
+            check("search finds the matching transcript", len(hits) == 1)
+            check(
+                "search snippet contains the hit",
+                hits[0].matches == 1 and "flux" in hits[0].snippet,
+            )
+            check("search respects the project filter",
+                  search_mod.search("flux", project="Other") == [])
+
+            # ── steer mailbox ─────────────────────────────────────────────
+            steer_mod.DEFAULT_STEER_ROOT = root / "steer"
+            ok_ask, path = steer_mod.ask("abc12345", "answer me")
+            check("ask writes into the mailbox", ok_ask and Path(path).is_file())
+            check("ask carries the question marker",
+                  Path(path).read_text(encoding="utf-8").startswith(steer_mod.MARKER))
+            bad, _ = steer_mod.ask("../../etc", "x")
+            bad_dot, _ = steer_mod.ask("..", "x")
+            check("ask refuses traversal ids", not bad and not bad_dot)
+
+            # ── focus shape ───────────────────────────────────────────────
+            live_s = Session(id="abc12345-def0-0000-0000-000000000001", title="one",
+                             cwd="C:\\x", live=True)
+            check("open refuses an already-live session",
+                  "already live" in focus_mod.open_session(live_s))
+            dead_s = Session(id="abc12345-def0-0000-0000-000000000002", title="two",
+                             cwd="C:\\y", live=False)
+            argsv = focus_mod.open_command(dead_s)
+            encoded = argsv[-1]
+            import base64
+            payload = base64.b64decode(encoded).decode("utf-16-le")
+            check("focus payload carries the session id",
+                  "claude --resume abc12345-def0-0000-0000-000000000002" in payload)
+            check("focus payload scrubs inherited colour vars", "NO_COLOR" in payload)
+    finally:
         sessions_mod.DEFAULT_SESSIONS_DIR = old_dir
         sessions_mod.DEFAULT_STATE_DIR = old_state
-
-        # ── transcript search ─────────────────────────────────────────────
-        proj = root / "projects" / "C--Test"
-        proj.mkdir(parents=True)
-        (proj / "deadbeef-0000-0000-0000-000000000001.jsonl").write_text(
-            json.dumps({"type": "user", "message": {"content": "fix the flux emitter"}}) + "\n" +
-            json.dumps({"type": "assistant", "message": {"content": "done"}}) + "\n",
-            encoding="utf-8")
-        (proj / "cafebabe-0000-0000-0000-000000000002.jsonl").write_text(
-            json.dumps({"type": "user", "message": {"content": "nothing here"}}) + "\n",
-            encoding="utf-8")
-        import awfocus.search as search_mod
-        old_proj = search_mod.DEFAULT_PROJECTS_DIR
-        search_mod.DEFAULT_PROJECTS_DIR = root / "projects"
-        hits = search_mod.search("flux")
-        check("search finds the matching transcript", len(hits) == 1)
-        check("search snippet contains the hit", hits[0].matches == 1 and "flux" in hits[0].snippet)
-        check("search respects the project filter",
-              search_mod.search("flux", project="Other") == [])
         search_mod.DEFAULT_PROJECTS_DIR = old_proj
-
-        # ── steer mailbox ─────────────────────────────────────────────────
-        import awfocus.steer as steer_mod
-        old_steer = steer_mod.DEFAULT_STEER_ROOT
-        steer_mod.DEFAULT_STEER_ROOT = root / "steer"
-        ok_ask, path = steer_mod.ask("abc12345", "answer me")
-        check("ask writes into the mailbox", ok_ask and Path(path).is_file())
-        check("ask carries the question marker",
-              Path(path).read_text(encoding="utf-8").startswith(steer_mod.MARKER))
-        bad, _ = steer_mod.ask("../../etc", "x")
-        check("ask refuses a traversal id", not bad)
         steer_mod.DEFAULT_STEER_ROOT = old_steer
-
-        # ── focus shape ───────────────────────────────────────────────────
-        import awfocus.focus as focus_mod
-        from awfocus.sessions import Session
-        live_s = Session(id="abc12345-def0-0000-0000-000000000001", title="one",
-                         cwd="C:\\x", live=True)
-        check("open refuses an already-live session",
-              "already live" in focus_mod.open_session(live_s))
-        dead_s = Session(id="abc12345-def0-0000-0000-000000000002", title="two",
-                         cwd="C:\\y", live=False)
-        argsv = focus_mod.open_command(dead_s)
-        encoded = argsv[-1]
-        import base64
-        payload = base64.b64decode(encoded).decode("utf-16-le")
-        check("focus payload carries the session id",
-              "claude --resume abc12345-def0-0000-0000-000000000002" in payload)
-        check("focus payload scrubs inherited colour vars", "NO_COLOR" in payload)
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     print("\nawfocus --self-test: %s" % ("ALL PASS" if ok else "FAILURES"))
     return 0 if ok else 1
@@ -299,6 +365,7 @@ def main(argv=None) -> int:
 
     p_list = sub.add_parser("list", help="show live sessions (default)")
     p_list.add_argument("--all", action="store_true", help="include dead registry entries")
+    p_list.add_argument("--json", action="store_true", help="machine-readable JSON output")
     p_list.set_defaults(fn=cmd_list)
 
     p_search = sub.add_parser("search", help="search every session transcript")
@@ -306,6 +373,7 @@ def main(argv=None) -> int:
     p_search.add_argument("-p", "--project", default=None,
                           help="only search one project dir (substring)")
     p_search.add_argument("--limit", type=int, default=20)
+    p_search.add_argument("--json", action="store_true", help="machine-readable JSON output")
     p_search.set_defaults(fn=cmd_search)
 
     p_open = sub.add_parser("open", help="open a session in a terminal tab")
@@ -320,6 +388,10 @@ def main(argv=None) -> int:
 
     p_remote = sub.add_parser("remote", help="sessions seen on the relay channel")
     p_remote.set_defaults(fn=cmd_remote)
+
+    p_mcp = sub.add_parser("mcp", help="serve list/search/focus/message over MCP stdio")
+    p_mcp.add_argument("--read-only", action="store_true",
+                       help="refuse focus and message mutations")
 
     # Bare `awfocus <query>` searches; bare `awfocus` lists. A first token
     # that is not a command (and not a flag) is a search query, never a typo

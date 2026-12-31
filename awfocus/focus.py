@@ -14,22 +14,25 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 from .sessions import Session
 
+_SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
 _PAYLOAD = (
     "Remove-Item Env:NO_COLOR, Env:CLAUDECODE, Env:CLAUDE_CODE_SESSION_ID, "
     "Env:CLAUDE_CODE_CHILD_SESSION, Env:CLAUDE_CODE_ENTRYPOINT, Env:CLAUDE_PID "
-    "-ErrorAction SilentlyContinue; `$PSStyle.OutputRendering='Ansi'; "
+    "-ErrorAction SilentlyContinue; $PSStyle.OutputRendering='Ansi'; "
     "claude --resume {session_id}"
 )
 
 
 def _wt() -> "str | None":
-    if not os.name == "nt":
+    if os.name != "nt":
         return None
     return shutil.which("wt")
 
@@ -41,6 +44,9 @@ def _pwsh() -> str:
 
 def open_command(session: Session) -> "list[str]":
     """The argv to spawn the tab (exposed for dry-run and self-test)."""
+    if (not session.id or session.id in (".", "..")
+            or not _SAFE_SESSION_ID_RE.match(session.id)):
+        raise ValueError("refusing a malformed session id: %r" % session.id)
     payload = _PAYLOAD.format(session_id=session.id)
     encoded = base64.b64encode(payload.encode("utf-16-le")).decode("ascii")
     return [
@@ -55,15 +61,19 @@ def open_command(session: Session) -> "list[str]":
 def open_session(session: Session, dry_run: bool = False) -> str:
     if session.live:
         return "already live — %s is open; no duplicate tab" % (session.title or session.id[:8])
+    try:
+        cmd = open_command(session)
+    except ValueError as exc:
+        return "failed: %s" % exc
     if dry_run:
-        return " ".join(open_command(session))
+        return " ".join(cmd)
     wt = _wt()
     if not wt:
         return ("no Windows Terminal on this host — run this instead:\n  "
                 + _fallback_command(session))
     try:
         subprocess.Popen(
-            open_command(session),
+            cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,

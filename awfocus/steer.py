@@ -14,8 +14,10 @@ answer — the two shapes have opposite instructions attached.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import secrets
 import time
 from pathlib import Path
 
@@ -25,6 +27,29 @@ MARKER = "<!-- awfocus:question -->"
 DEFAULT_STEER_ROOT = Path.home() / ".aither" / "steer"
 
 
+def _valid_session_id(session_id: str) -> bool:
+    return bool(
+        session_id
+        and session_id not in (".", "..")
+        and _SESSION_RE.match(session_id)
+    )
+
+
+def _atomic_write_mailbox(box: Path, suffix: str, body: str) -> Path:
+    stamp = int(time.time() * 1000)
+    nonce = secrets.token_hex(3)
+    target = box / f"{stamp}-{nonce}-{suffix}.md"
+    tmp = box / f".{target.name}.{os.getpid()}.tmp"
+    try:
+        tmp.write_text(body, encoding="utf-8")
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def steer_root() -> Path:
     env = os.getenv("AITHER_STEER_DIR", "").strip()
     return Path(env) if env else DEFAULT_STEER_ROOT
@@ -32,7 +57,7 @@ def steer_root() -> Path:
 
 def ask(session_id: str, text: str) -> "tuple[bool, str]":
     """Queue ``text`` for ``session_id``. Returns (ok, message-or-path)."""
-    if not session_id or not _SESSION_RE.match(session_id):
+    if not _valid_session_id(session_id):
         return False, "refusing a malformed session id: %r" % session_id
     text = text.strip()
     if not text:
@@ -42,7 +67,6 @@ def ask(session_id: str, text: str) -> "tuple[bool, str]":
         box.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return False, "cannot create mailbox: %s" % exc
-    target = box / ("%d-awfocus.md" % int(time.time() * 1000))
     body = (
         MARKER + "\n"
         "\n"
@@ -51,7 +75,7 @@ def ask(session_id: str, text: str) -> "tuple[bool, str]":
         + text + "\n"
     )
     try:
-        target.write_text(body, encoding="utf-8")
+        target = _atomic_write_mailbox(box, "awfocus", body)
     except OSError as exc:
         return False, "cannot write mailbox: %s" % exc
     return True, str(target)
@@ -70,25 +94,35 @@ def send_peer(session_id: str, text: str, sender: str) -> "tuple[bool, str]":
     carries no owner authority. ``sender`` is sanitised to the label charset
     so it cannot close the header or forge a second one.
     """
-    if not session_id or not _SESSION_RE.match(session_id):
+    if not _valid_session_id(session_id):
         return False, "refusing a malformed session id: %r" % session_id
     text = text.strip()
     if not text:
         return False, "nothing to send"
-    label = _LABEL_RE.sub("", sender or "")[:80] or "awfocus-mcp"
+    label = _LABEL_RE.sub("", sender or "")
+    while "--" in label:
+        label = label.replace("--", "-")
+    label = label.strip()[:80] or "awfocus-mcp"
     box = steer_root() / session_id
     try:
         box.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return False, "cannot create mailbox: %s" % exc
-    target = box / ("%d-awfocus-peer.md" % int(time.time() * 1000))
+    stamp = int(time.time() * 1000)
+    nonce = secrets.token_hex(3)
+    stem = f"{stamp}-{nonce}-awfocus-peer"
     body = (
         '<!-- aither-steer v1 authority="peer" from="%s" kind="claude_code" '
-        'event="%s" -->\n\n' % (label, target.stem)
+        'event="%s" -->\n\n' % (label, stem)
         + text + "\n"
     )
+    target = box / f"{stem}.md"
+    tmp = box / f".{target.name}.{os.getpid()}.tmp"
     try:
-        target.write_text(body, encoding="utf-8")
+        tmp.write_text(body, encoding="utf-8")
+        os.replace(tmp, target)
     except OSError as exc:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
         return False, "cannot write mailbox: %s" % exc
     return True, str(target)
